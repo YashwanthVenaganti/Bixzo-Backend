@@ -6,6 +6,7 @@ const {
   CartItem,
   Product,
   ProductBox,
+  CustomizedProductBox,
   MixzoProduct,
   MixzoCustomBox,
   MixzoCustomBoxItem,
@@ -13,6 +14,11 @@ const {
 } = require('../../models');
 
 const couponService = require('../coupon.service');
+const {
+  findActiveCustomization,
+  buildCustomizedBoxSnapshot,
+  applyCustomizedBoxToCartItem,
+} = require('../product-box-customise.service');
 
 const reactivateCartIfNeeded = async (cart, transaction) => {
   if (cart.status !== 'ACTIVE') {
@@ -44,7 +50,7 @@ const getOrCreateCart = async (userId, transaction) => {
     return cart;
   }
 
-cart = await Cart.findOne({
+  cart = await Cart.findOne({
     where: { user_id: userId },
     transaction,
     lock: transaction.LOCK.UPDATE,
@@ -55,7 +61,6 @@ cart = await Cart.findOne({
   }
 
   try {
-
     cart = await sequelize.transaction({ transaction }, async (savepoint) =>
       Cart.create(
         {
@@ -86,7 +91,12 @@ cart = await Cart.findOne({
   }
 };
 
-const buildProductBoxDetails = (box) => {
+const buildProductBoxDetails = async (
+  box,
+  userId = null,
+  transaction = null,
+  { customizedBox = null, markAddedToCart = false } = {}
+) => {
   if (!box) {
     const error = new Error('Product box not found');
     error.statusCode = 404;
@@ -101,55 +111,124 @@ const buildProductBoxDetails = (box) => {
     throw error;
   }
 
-  const price = Number(box.price);
+  let resolvedCustomization = customizedBox;
+  if (!resolvedCustomization && userId) {
+    resolvedCustomization = await findActiveCustomization(
+      userId,
+      box.id,
+      transaction,
+      { lock: Boolean(transaction) }
+    );
+  }
+
+  const price = resolvedCustomization
+    ? Number(resolvedCustomization.total_price)
+    : Number(box.price);
 
   if (!Number.isFinite(price) || price < 0) {
     throw new Error('Invalid product box price');
   }
 
+  if (
+    markAddedToCart &&
+    resolvedCustomization &&
+    resolvedCustomization.status === 'ACTIVE'
+  ) {
+    resolvedCustomization.status = 'ADDED_TO_CART';
+    await resolvedCustomization.save(transaction ? { transaction } : {});
+  }
+
+  const snapshot = {
+    name: box.name,
+    sku: box.sku || null,
+    price,
+    product_box_id: box.id,
+    image_url: box.image_url || null,
+    product_type: 'PRODUCT_BOX',
+    ...(resolvedCustomization
+      ? buildCustomizedBoxSnapshot(box, resolvedCustomization)
+      : {}),
+  };
+
   return {
     resolvedItemType: 'PRODUCT_BOX',
+    resolvedReferenceId: box.id,
     record: box,
     name: box.name,
     sku: box.sku || null,
     price,
     stock: null,
-    snapshot: {
-      name: box.name,
-      sku: box.sku || null,
-      price,
-      product_box_id: box.id,
-      image_url: box.image_url || null,
-      product_type: 'PRODUCT_BOX',
-    },
+    snapshot,
   };
 };
 
-const getItemDetails = async (itemType, referenceId, transaction) => {
+const resolveProductBoxByReference = async (
+  referenceId,
+  userId,
+  transaction
+) => {
+  let box = await ProductBox.findByPk(referenceId, {
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
 
-if (itemType === 'PRODUCT_BOX') {
-    const box = await ProductBox.findByPk(referenceId, {
-      transaction,
-      lock: transaction.LOCK.UPDATE,
+  let customizedBox = null;
+
+  if (!box && userId) {
+    customizedBox = await findActiveCustomization(userId, null, transaction, {
+      customizedBoxId: referenceId,
+      lock: true,
     });
 
-    return buildProductBoxDetails(box);
+    if (customizedBox) {
+      box = await ProductBox.findByPk(customizedBox.product_box_id, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+    }
   }
 
-if (itemType === 'BIXZO_PRODUCT') {
+  return { box, customizedBox };
+};
+
+const getItemDetails = async (
+  itemType,
+  referenceId,
+  transaction,
+  userId = null,
+  options = {}
+) => {
+  if (itemType === 'PRODUCT_BOX') {
+    const { box, customizedBox } = await resolveProductBoxByReference(
+      referenceId,
+      userId,
+      transaction
+    );
+
+    return buildProductBoxDetails(box, userId, transaction, {
+      ...options,
+      customizedBox,
+    });
+  }
+
+  if (itemType === 'BIXZO_PRODUCT') {
     const product = await Product.findByPk(referenceId, {
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
 
     if (!product) {
-      const box = await ProductBox.findByPk(referenceId, {
-        transaction,
-        lock: transaction.LOCK.UPDATE,
-      });
+      const { box, customizedBox } = await resolveProductBoxByReference(
+        referenceId,
+        userId,
+        transaction
+      );
 
       if (box) {
-        return buildProductBoxDetails(box);
+        return buildProductBoxDetails(box, userId, transaction, {
+          ...options,
+          customizedBox,
+        });
       }
 
       const error = new Error('BIXZO product is unavailable');
@@ -177,9 +256,7 @@ if (itemType === 'BIXZO_PRODUCT') {
       name: product.name,
       sku: product.sku || null,
       price,
-
-stock: null,
-
+      stock: null,
       snapshot: {
         name: product.name,
         sku: product.sku || null,
@@ -190,7 +267,7 @@ stock: null,
     };
   }
 
-if (itemType === 'MIXZO_PRODUCT') {
+  if (itemType === 'MIXZO_PRODUCT') {
     const product = await MixzoProduct.findByPk(referenceId, {
       transaction,
       lock: transaction.LOCK.UPDATE,
@@ -212,7 +289,6 @@ if (itemType === 'MIXZO_PRODUCT') {
       sku: product.sku || null,
       price,
       stock: product.stock_quantity ?? null,
-
       snapshot: {
         name: product.name,
         sku: product.sku || null,
@@ -223,7 +299,7 @@ if (itemType === 'MIXZO_PRODUCT') {
     };
   }
 
-if (itemType === 'MIXZO_CUSTOM_BOX') {
+  if (itemType === 'MIXZO_CUSTOM_BOX') {
     const customBox = await MixzoCustomBox.findOne({
       where: {
         id: referenceId,
@@ -256,7 +332,6 @@ if (itemType === 'MIXZO_CUSTOM_BOX') {
       sku: null,
       price,
       stock: null,
-
       snapshot: {
         name: customBox.box_name || 'MIXZO Custom Box',
         custom_box_id: customBox.id,
@@ -264,7 +339,6 @@ if (itemType === 'MIXZO_CUSTOM_BOX') {
         message: customBox.message,
         total: price,
         product_type: 'MIXZO_CUSTOM_BOX',
-
         items: customBoxItems.map((item) => ({
           product_id: item.product_id,
           quantity: Number(item.quantity),
@@ -295,7 +369,7 @@ const getCartTotals = async (cart, userId, transaction = null) => {
   let coupon = null;
   let discountAmount = 0;
 
-if (cart.coupon_id && subtotal > 0) {
+  if (cart.coupon_id && subtotal > 0) {
     coupon = await Coupon.findByPk(cart.coupon_id, {
       transaction,
     });
@@ -308,8 +382,7 @@ if (cart.coupon_id && subtotal > 0) {
         transaction
       );
     } catch (error) {
-
-cart.coupon_id = null;
+      cart.coupon_id = null;
 
       await cart.save(
         transaction ? { transaction } : {}
@@ -326,14 +399,13 @@ cart.coupon_id = null;
     );
   }
 
-let remainingDiscount = discountAmount;
+  let remainingDiscount = discountAmount;
 
   const discountedItems = items.map((item, index) => {
     let itemDiscount = 0;
 
     if (subtotal > 0 && discountAmount > 0) {
       if (index === items.length - 1) {
-
         itemDiscount = remainingDiscount;
       } else {
         itemDiscount = Number(
@@ -360,34 +432,26 @@ let remainingDiscount = discountAmount;
 
     return {
       ...item,
-
-unit_price: item.unit_price,
+      unit_price: item.unit_price,
       line_total: item.line_total,
-
-discount_amount: itemDiscount,
-
-discounted_unit_price:
+      discount_amount: itemDiscount,
+      discounted_unit_price:
         item.quantity > 0
           ? Number(
               (discountedLineTotal / item.quantity).toFixed(2)
             )
           : 0,
-
       discounted_line_total: discountedLineTotal,
     };
   });
 
   return {
     items: discountedItems,
-
     subtotal,
-
     discount_amount: discountAmount,
-
     total_after_discount: Number(
       (subtotal - discountAmount).toFixed(2)
     ),
-
     coupon: coupon
       ? {
           id: coupon.id,
@@ -396,12 +460,44 @@ discounted_unit_price:
           discount_value: Number(coupon.discount_value),
         }
       : null,
-
     total_items: items.reduce(
       (sum, item) => sum + item.quantity,
       0
     ),
   };
+};
+
+const syncCartProductBoxItems = async (cart, userId) => {
+  for (const item of cart.items || []) {
+    if (item.item_type !== 'PRODUCT_BOX') {
+      continue;
+    }
+
+    const customizedBox = await findActiveCustomization(
+      userId,
+      item.reference_id
+    );
+
+    if (!customizedBox) {
+      continue;
+    }
+
+    const customPrice = Number(customizedBox.total_price);
+    const qty = Number(item.quantity || 1);
+    const customLineTotal = Number((customPrice * qty).toFixed(2));
+    const snapshotBoxId = item.item_snapshot?.customized_product_box_id;
+
+    if (
+      Number(item.unit_price) !== customPrice ||
+      Number(item.line_total) !== customLineTotal ||
+      snapshotBoxId !== customizedBox.id
+    ) {
+      const box = await ProductBox.findByPk(item.reference_id);
+      if (box) {
+        await applyCustomizedBoxToCartItem(item, box, customizedBox);
+      }
+    }
+  }
 };
 
 const getCart = async (userId) => {
@@ -429,6 +525,8 @@ const getCart = async (userId) => {
     };
   }
 
+  await syncCartProductBoxItems(cart, userId);
+
   const totals = await getCartTotals(cart, userId);
 
   return {
@@ -451,16 +549,19 @@ const addToCart = async (userId, data) => {
     const details = await getItemDetails(
       item_type,
       reference_id,
-      transaction
+      transaction,
+      userId,
+      { markAddedToCart: true }
     );
 
     const effectiveItemType = details.resolvedItemType || item_type;
+    const effectiveReferenceId = details.resolvedReferenceId || reference_id;
 
     const existing = await CartItem.findOne({
       where: {
         cart_id: cart.id,
         item_type: effectiveItemType,
-        reference_id,
+        reference_id: effectiveReferenceId,
       },
       transaction,
       lock: transaction.LOCK.UPDATE,
@@ -495,7 +596,7 @@ const addToCart = async (userId, data) => {
       {
         cart_id: cart.id,
         item_type: effectiveItemType,
-        reference_id,
+        reference_id: effectiveReferenceId,
         quantity,
         unit_price: details.price,
         line_total: Number(
@@ -548,7 +649,8 @@ const updateCartItem = async (userId, itemId, quantity) => {
     const details = await getItemDetails(
       item.item_type,
       item.reference_id,
-      transaction
+      transaction,
+      userId
     );
 
     if (
@@ -600,7 +702,24 @@ const removeCartItem = async (userId, itemId) => {
       throw new Error('Cart item not found');
     }
 
+    const removedType = item.item_type;
+    const removedReferenceId = item.reference_id;
+
     await item.destroy({ transaction });
+
+    if (removedType === 'PRODUCT_BOX') {
+      await CustomizedProductBox.update(
+        { status: 'ACTIVE' },
+        {
+          where: {
+            user_id: userId,
+            product_box_id: removedReferenceId,
+            status: 'ADDED_TO_CART',
+          },
+          transaction,
+        }
+      );
+    }
 
     return {
       message: 'Cart item removed successfully',
@@ -625,6 +744,15 @@ const clearCart = async (userId) => {
       };
     }
 
+    const boxItems = await CartItem.findAll({
+      where: {
+        cart_id: cart.id,
+        item_type: 'PRODUCT_BOX',
+      },
+      attributes: ['reference_id'],
+      transaction,
+    });
+
     await CartItem.destroy({
       where: {
         cart_id: cart.id,
@@ -632,7 +760,22 @@ const clearCart = async (userId) => {
       transaction,
     });
 
-cart.coupon_id = null;
+    const boxIds = boxItems.map((i) => i.reference_id).filter(Boolean);
+    if (boxIds.length > 0) {
+      await CustomizedProductBox.update(
+        { status: 'ACTIVE' },
+        {
+          where: {
+            user_id: userId,
+            product_box_id: { [Op.in]: boxIds },
+            status: 'ADDED_TO_CART',
+          },
+          transaction,
+        }
+      );
+    }
+
+    cart.coupon_id = null;
 
     await cart.save({ transaction });
 

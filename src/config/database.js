@@ -140,6 +140,15 @@ const connectDB = async () => {
   }
 
   try {
+    await sequelize.query(`
+      DROP INDEX IF EXISTS "customized_product_box_items_customized_product_box_id_product_";
+      DROP INDEX IF EXISTS "customized_product_box_items_product_id";
+    `);
+  } catch (error) {
+
+  }
+
+  try {
     const { randomUUID } = require('crypto');
     const { SIDEBAR_ITEMS } = require('./sidebar-permissions');
     const now = new Date();

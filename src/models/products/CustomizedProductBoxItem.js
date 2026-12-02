@@ -72,10 +72,12 @@ module.exports = (sequelize, DataTypes) => {
       underscored: true,
       indexes: [
         {
+          name: 'customized_product_box_items_box_product_unique',
           unique: true,
           fields: ['customized_product_box_id', 'product_id'],
         },
         {
+          name: 'customized_product_box_items_product_id_idx',
           fields: ['product_id'],
         },
       ],

@@ -1,5 +1,8 @@
+const { Op } = require('sequelize');
 const {
   sequelize,
+  Cart,
+  CartItem,
   Product,
   ProductImage,
   ProductBox,
@@ -142,6 +145,152 @@ const findPublishedProductBox = async (productBoxId, transaction) => {
   return box;
 };
 
+const findActiveCustomization = async (
+  userId,
+  productBoxId,
+  transaction = null,
+  { customizedBoxId = null, lock = false } = {}
+) => {
+  if (!userId || (!productBoxId && !customizedBoxId)) {
+    return null;
+  }
+
+  const where = {
+    user_id: userId,
+    status: { [Op.in]: ['ACTIVE', 'ADDED_TO_CART'] },
+  };
+
+  if (customizedBoxId) {
+    where.id = customizedBoxId;
+  }
+
+  if (productBoxId) {
+    where.product_box_id = productBoxId;
+  }
+
+  const customizedBox = await CustomizedProductBox.findOne({
+    where,
+    order: [['updated_at', 'DESC']],
+    ...(transaction ? { transaction } : {}),
+    ...(transaction && lock ? { lock: transaction.LOCK.UPDATE } : {}),
+  });
+
+  if (!customizedBox) {
+    return null;
+  }
+
+  const items = await CustomizedProductBoxItem.findAll({
+    where: { customized_product_box_id: customizedBox.id },
+    order: [
+      ['sort_order', 'ASC'],
+      ['created_at', 'ASC'],
+    ],
+    include: [
+      {
+        model: Product,
+        as: 'product',
+        attributes: ['id', 'name', 'sku', 'base_price', 'sale_price'],
+      },
+    ],
+    ...(transaction ? { transaction } : {}),
+  });
+
+  customizedBox.setDataValue('items', items);
+  return customizedBox;
+};
+
+const buildCustomizedBoxSnapshot = (box, customizedBox) => {
+  const totalPrice = Number(customizedBox.total_price || 0);
+  const items =
+    typeof customizedBox.get === 'function'
+      ? customizedBox.get('items') || []
+      : customizedBox.items || [];
+
+  return {
+    price: totalPrice,
+    customized_product_box_id: customizedBox.id,
+    is_customized: true,
+    base_price: Number(customizedBox.base_price ?? box.price ?? 0),
+    removed_amount: Number(customizedBox.removed_amount || 0),
+    extra_amount: Number(customizedBox.extra_amount || 0),
+    total_price: totalPrice,
+    items: items.map((item) => ({
+      product_id: item.product_id,
+      name: item.product?.name || null,
+      sku: item.product?.sku || null,
+      quantity: Number(item.quantity),
+      original_quantity: Number(item.original_quantity || 0),
+      unit_price: Number(item.unit_price || 0),
+      line_total: Number(item.line_total || 0),
+      is_extra: Boolean(item.is_extra),
+    })),
+  };
+};
+
+const applyCustomizedBoxToCartItem = async (
+  cartItem,
+  box,
+  customizedBox,
+  transaction = null
+) => {
+  const unitPrice = Number(customizedBox.total_price || 0);
+  const quantity = Number(cartItem.quantity || 1);
+
+  cartItem.unit_price = unitPrice;
+  cartItem.line_total = Number((unitPrice * quantity).toFixed(2));
+  cartItem.item_snapshot = {
+    ...(cartItem.item_snapshot || {}),
+    name: box.name,
+    sku: box.sku || null,
+    product_box_id: box.id,
+    image_url: box.image_url || null,
+    product_type: 'PRODUCT_BOX',
+    ...buildCustomizedBoxSnapshot(box, customizedBox),
+  };
+
+  await cartItem.save(transaction ? { transaction } : {});
+};
+
+const syncActiveCartProductBoxItem = async (
+  userId,
+  box,
+  customizedBox,
+  transaction
+) => {
+  const activeCart = await Cart.findOne({
+    where: {
+      user_id: userId,
+      status: 'ACTIVE',
+    },
+    transaction,
+  });
+
+  if (!activeCart) {
+    return;
+  }
+
+  const cartItem = await CartItem.findOne({
+    where: {
+      cart_id: activeCart.id,
+      item_type: 'PRODUCT_BOX',
+      reference_id: box.id,
+    },
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+
+  if (!cartItem) {
+    return;
+  }
+
+  await applyCustomizedBoxToCartItem(cartItem, box, customizedBox, transaction);
+
+  if (customizedBox.status === 'ACTIVE') {
+    customizedBox.status = 'ADDED_TO_CART';
+    await customizedBox.save({ transaction });
+  }
+};
+
 const getOrCreateActiveCustomization = async (
   userId,
   productBoxId,
@@ -153,8 +302,9 @@ const getOrCreateActiveCustomization = async (
     where: {
       user_id: userId,
       product_box_id: productBoxId,
-      status: 'ACTIVE',
+      status: { [Op.in]: ['ACTIVE', 'ADDED_TO_CART'] },
     },
+    order: [['updated_at', 'DESC']],
     transaction,
     lock: transaction.LOCK.UPDATE,
   });
@@ -371,6 +521,8 @@ const addProductToCustomizedBox = async (productBoxId, data, userId) => {
       transaction,
     });
 
+    await syncActiveCartProductBoxItem(userId, box, hydrated, transaction);
+
     return formatCustomizedBoxResponse(hydrated);
   });
 };
@@ -412,6 +564,8 @@ const removeProductFromCustomizedBox = async (
       transaction,
     });
 
+    await syncActiveCartProductBoxItem(userId, box, hydrated, transaction);
+
     return formatCustomizedBoxResponse(hydrated);
   });
 };
@@ -420,4 +574,7 @@ module.exports = {
   getCustomizedProductBox,
   addProductToCustomizedBox,
   removeProductFromCustomizedBox,
+  findActiveCustomization,
+  buildCustomizedBoxSnapshot,
+  applyCustomizedBoxToCartItem,
 };

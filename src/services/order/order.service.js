@@ -29,6 +29,10 @@ const emailService = require('./order-email.service');
 const paymentService = require('./payment.service');
 const couponService = require('../coupon.service');
 const {
+  findActiveCustomization,
+  buildCustomizedBoxSnapshot,
+} = require('../product-box-customise.service');
+const {
   createHttpError,
   formatDateOnly,
   normalizeContactDetails,
@@ -325,7 +329,15 @@ const proceedToCheckout = async (userId, data = {}) => {
           throw new Error('A Product Box in your cart is no longer available');
         }
 
-        unitPrice = Number(box.price);
+        const customizedBox = await findActiveCustomization(
+          userId,
+          box.id,
+          transaction
+        );
+
+        unitPrice = customizedBox
+          ? Number(customizedBox.total_price)
+          : Number(box.price);
         compareAtPrice = box.compare_at_price != null ? Number(box.compare_at_price) : null;
         name = box.name;
         sku = box.sku || null;
@@ -339,6 +351,9 @@ const proceedToCheckout = async (userId, data = {}) => {
           sub_subcategory: box.sub_subcategory || null,
           subcategory_label: box.subcategory,
           images: box.images || [],
+          ...(customizedBox
+            ? buildCustomizedBoxSnapshot(box, customizedBox)
+            : {}),
         };
       } else if (cartItem.item_type === 'MIXZO_CUSTOM_BOX') {
         const customBox = await MixzoCustomBox.findOne({
@@ -729,12 +744,26 @@ const placeOrder = async (userId, data) => {
           throw new Error('A Product Box is no longer available');
         }
 
-        unitPrice = Number(box.price);
+        const customizedBox = await findActiveCustomization(
+          userId,
+          box.id,
+          transaction,
+          { lock: true }
+        );
+
+        unitPrice = customizedBox
+          ? Number(customizedBox.total_price)
+          : Number(box.price);
         name = box.name;
         sku = box.sku || null;
 
         if (!Number.isFinite(unitPrice) || unitPrice < 0) {
           throw new Error(`Invalid price for ${name}`);
+        }
+
+        if (customizedBox) {
+          customizedBox.status = 'ORDERED';
+          await customizedBox.save({ transaction });
         }
 
         snapshot = {
@@ -743,6 +772,9 @@ const placeOrder = async (userId, data) => {
           sku,
           product_box_id: box.id,
           unit_price: unitPrice,
+          ...(customizedBox
+            ? buildCustomizedBoxSnapshot(box, customizedBox)
+            : {}),
         };
       }
 
@@ -1358,6 +1390,10 @@ const cancelOrder = async (userId, orderId) => {
 // ==========================================
 
 module.exports = {
+  saveCheckoutContact,
+  saveCheckoutAddress,
+  saveCheckoutSchedule,
+  checkoutPay,
   proceedToCheckout,
   placeOrder,
   getMyOrders,
