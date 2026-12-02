@@ -290,6 +290,28 @@ sub_subcategory: Joi.string()
     .optional(),
 });
 
+const customiseAddProductSchema = Joi.object({
+  product_id: Joi.string()
+    .uuid()
+    .required(),
+
+  quantity: Joi.number()
+    .integer()
+    .min(1)
+    .default(1)
+    .optional(),
+}).unknown(false);
+
+const customiseRemoveProductParamsSchema = Joi.object({
+  id: Joi.string()
+    .uuid()
+    .required(),
+
+  productId: Joi.string()
+    .uuid()
+    .required(),
+});
+
 module.exports = {
   createProductBoxSchema,
   updateProductBoxSchema,
@@ -297,4 +319,6 @@ module.exports = {
   productBoxIdSchema,
   productBoxSlugSchema,
   listProductBoxesSchema,
+  customiseAddProductSchema,
+  customiseRemoveProductParamsSchema,
 };

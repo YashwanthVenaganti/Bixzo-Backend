@@ -25,6 +25,8 @@ const {
     productBoxIdSchema,
     productBoxSlugSchema,
     listProductBoxesSchema,
+    customiseAddProductSchema,
+    customiseRemoveProductParamsSchema,
 } = require('../validators/product-box/product-box.validator');
 
 router.get(
@@ -89,6 +91,25 @@ router.delete(
     authorizePermission('admin.product_boxes.delete'),
     validate(productBoxIdSchema, 'params'),
     productBoxController.deleteProductBox
+);
+
+router.get(
+    '/:id/customise',
+    validate(productBoxIdSchema, 'params'),
+    productBoxController.getCustomizedProductBox
+);
+
+router.post(
+    '/:id/customise/products',
+    validate(productBoxIdSchema, 'params'),
+    validate(customiseAddProductSchema, 'body'),
+    productBoxController.addProductToCustomizedBox
+);
+
+router.delete(
+    '/:id/customise/products/:productId',
+    validate(customiseRemoveProductParamsSchema, 'params'),
+    productBoxController.removeProductFromCustomizedBox
 );
 
 module.exports = router;

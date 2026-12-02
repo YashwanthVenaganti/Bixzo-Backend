@@ -1,4 +1,5 @@
 const productBoxService = require('../../services/product-box.service');
+const productBoxCustomiseService = require('../../services/product-box-customise.service');
 
 const handle = (callback) => async (req, res, next) => {
     try {
@@ -60,6 +61,29 @@ const deleteProductBox = handle((req) =>
     productBoxService.deleteProductBox(req.params.id)
 );
 
+const getCustomizedProductBox = handle((req) =>
+    productBoxCustomiseService.getCustomizedProductBox(
+        req.params.id,
+        req.user.id
+    )
+);
+
+const addProductToCustomizedBox = handle((req) =>
+    productBoxCustomiseService.addProductToCustomizedBox(
+        req.params.id,
+        req.body,
+        req.user.id
+    )
+);
+
+const removeProductFromCustomizedBox = handle((req) =>
+    productBoxCustomiseService.removeProductFromCustomizedBox(
+        req.params.id,
+        req.params.productId,
+        req.user.id
+    )
+);
+
 module.exports = {
     createProductBox,
     getProductBoxes,
@@ -70,4 +94,7 @@ module.exports = {
     updateProductBox,
     updateProductBoxStatus,
     deleteProductBox,
+    getCustomizedProductBox,
+    addProductToCustomizedBox,
+    removeProductFromCustomizedBox,
 };

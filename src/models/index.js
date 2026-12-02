@@ -100,6 +100,16 @@ const ProductBoxItem = require('./products/ProductBoxItem')(
     DataTypes
 );
 
+const CustomizedProductBox = require('./products/CustomizedProductBox')(
+    sequelize,
+    DataTypes
+);
+
+const CustomizedProductBoxItem = require('./products/CustomizedProductBoxItem')(
+    sequelize,
+    DataTypes
+);
+
 const SeoMetadata = require('./seo/SeoMetadata')(
     sequelize,
     DataTypes
@@ -174,6 +184,8 @@ ProductCategory,
 
     ProductBox,
     ProductBoxItem,
+    CustomizedProductBox,
+    CustomizedProductBoxItem,
 
     SeoMetadata,
 
@@ -796,6 +808,49 @@ ProductBox.belongsTo(ProductBoxCategory, {
 NewsletterTemplate.belongsTo(User, {
     foreignKey: 'created_by',
     as: 'creator',
+});
+
+User.hasMany(CustomizedProductBox, {
+    foreignKey: 'user_id',
+    as: 'customizedProductBoxes',
+    onDelete: 'CASCADE',
+});
+
+CustomizedProductBox.belongsTo(User, {
+    foreignKey: 'user_id',
+    as: 'user',
+});
+
+ProductBox.hasMany(CustomizedProductBox, {
+    foreignKey: 'product_box_id',
+    as: 'customizations',
+    onDelete: 'CASCADE',
+});
+
+CustomizedProductBox.belongsTo(ProductBox, {
+    foreignKey: 'product_box_id',
+    as: 'productBox',
+});
+
+CustomizedProductBox.hasMany(CustomizedProductBoxItem, {
+    foreignKey: 'customized_product_box_id',
+    as: 'items',
+    onDelete: 'CASCADE',
+});
+
+CustomizedProductBoxItem.belongsTo(CustomizedProductBox, {
+    foreignKey: 'customized_product_box_id',
+    as: 'customizedProductBox',
+});
+
+Product.hasMany(CustomizedProductBoxItem, {
+    foreignKey: 'product_id',
+    as: 'customizedProductBoxItems',
+});
+
+CustomizedProductBoxItem.belongsTo(Product, {
+    foreignKey: 'product_id',
+    as: 'product',
 });
 
 module.exports = db;
