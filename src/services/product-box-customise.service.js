@@ -189,7 +189,21 @@ const findActiveCustomization = async (
       {
         model: Product,
         as: 'product',
-        attributes: ['id', 'name', 'sku', 'base_price', 'sale_price'],
+        attributes: ['id', 'name', 'slug', 'sku', 'base_price', 'sale_price'],
+        include: [
+          {
+            model: ProductImage,
+            as: 'images',
+            attributes: ['id', 'image_url', 'is_primary', 'display_order'],
+            required: false,
+            separate: true,
+            order: [
+              ['is_primary', 'DESC'],
+              ['display_order', 'ASC'],
+              ['created_at', 'ASC'],
+            ],
+          },
+        ],
       },
     ],
     ...(transaction ? { transaction } : {}),
@@ -217,7 +231,9 @@ const buildCustomizedBoxSnapshot = (box, customizedBox) => {
     items: items.map((item) => ({
       product_id: item.product_id,
       name: item.product?.name || null,
+      slug: item.product?.slug || null,
       sku: item.product?.sku || null,
+      image_url: item.product?.images?.[0]?.image_url || null,
       quantity: Number(item.quantity),
       original_quantity: Number(item.original_quantity || 0),
       unit_price: Number(item.unit_price || 0),

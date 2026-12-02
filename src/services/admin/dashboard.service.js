@@ -97,6 +97,10 @@ const getOverview = async (filters = {}) => {
                 )::INTEGER AS delivered_orders,
 
                 COUNT(*) FILTER (
+                    WHERE status = 'NOT_DELIVERED'
+                )::INTEGER AS not_delivered_orders,
+
+                COUNT(*) FILTER (
                     WHERE status = 'CANCELLED'
                 )::INTEGER AS cancelled_orders,
 

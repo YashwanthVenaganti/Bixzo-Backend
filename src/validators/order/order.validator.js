@@ -120,9 +120,39 @@ const idSchema = Joi.object({
   id: Joi.string().uuid().required(),
 });
 
+const ORDER_STATUSES = [
+  'PENDING',
+  'CONFIRMED',
+  'PROCESSING',
+  'SHIPPED',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'NOT_DELIVERED',
+  'CANCELLED',
+  'RETURNED',
+];
+
 const orderListSchema = Joi.object({
   page: Joi.number().integer().min(1).default(1),
   limit: Joi.number().integer().min(1).max(100).default(10),
+  status: Joi.string()
+    .trim()
+    .uppercase()
+    .valid(...ORDER_STATUSES)
+    .optional(),
+  payment_status: Joi.string()
+    .valid('PENDING', 'PAID', 'FAILED', 'REFUNDED')
+    .optional(),
+  user_id: Joi.string().uuid().optional(),
+  search: Joi.string().trim().max(100).allow('', null).optional(),
+});
+
+const updateOrderStatusSchema = Joi.object({
+  status: Joi.string()
+    .trim()
+    .uppercase()
+    .valid(...ORDER_STATUSES)
+    .required(),
 });
 
 const invoiceParamsSchema = Joi.object({
@@ -154,6 +184,7 @@ const proceedToCheckoutSchema = Joi.object({
 }).default({});
 
 module.exports = {
+  ORDER_STATUSES,
   checkoutContactSchema,
   checkoutAddressSchema,
   checkoutScheduleSchema,
@@ -162,5 +193,6 @@ module.exports = {
   placeOrderSchema,
   idSchema,
   orderListSchema,
+  updateOrderStatusSchema,
   invoiceParamsSchema,
 };

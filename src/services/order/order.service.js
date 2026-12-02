@@ -39,6 +39,9 @@ const {
   normalizeDeliveryAddress,
   buildShippingAddressSnapshot,
   distributeDiscountAcrossItems,
+  buildStandardBoxSnapshot,
+  loadProductBoxItemsByBoxIds,
+  enrichOrdersWithProductBoxDetails,
   buildOrderResponsePayload,
 } = require('./order-summary.helper');
 
@@ -335,6 +338,20 @@ const proceedToCheckout = async (userId, data = {}) => {
           transaction
         );
 
+        let boxSnapshotExtras = {};
+        if (customizedBox) {
+          boxSnapshotExtras = buildCustomizedBoxSnapshot(box, customizedBox);
+        } else {
+          const boxItemsMap = await loadProductBoxItemsByBoxIds(
+            [box.id],
+            transaction
+          );
+          boxSnapshotExtras = buildStandardBoxSnapshot(
+            box,
+            boxItemsMap.get(box.id) || []
+          );
+        }
+
         unitPrice = customizedBox
           ? Number(customizedBox.total_price)
           : Number(box.price);
@@ -351,9 +368,7 @@ const proceedToCheckout = async (userId, data = {}) => {
           sub_subcategory: box.sub_subcategory || null,
           subcategory_label: box.subcategory,
           images: box.images || [],
-          ...(customizedBox
-            ? buildCustomizedBoxSnapshot(box, customizedBox)
-            : {}),
+          ...boxSnapshotExtras,
         };
       } else if (cartItem.item_type === 'MIXZO_CUSTOM_BOX') {
         const customBox = await MixzoCustomBox.findOne({
@@ -761,9 +776,20 @@ const placeOrder = async (userId, data) => {
           throw new Error(`Invalid price for ${name}`);
         }
 
+        let boxSnapshotExtras = {};
         if (customizedBox) {
           customizedBox.status = 'ORDERED';
           await customizedBox.save({ transaction });
+          boxSnapshotExtras = buildCustomizedBoxSnapshot(box, customizedBox);
+        } else {
+          const boxItemsMap = await loadProductBoxItemsByBoxIds(
+            [box.id],
+            transaction
+          );
+          boxSnapshotExtras = buildStandardBoxSnapshot(
+            box,
+            boxItemsMap.get(box.id) || []
+          );
         }
 
         snapshot = {
@@ -771,10 +797,9 @@ const placeOrder = async (userId, data) => {
           name,
           sku,
           product_box_id: box.id,
+          image_url: box.image_url || box.images?.[0]?.url || null,
           unit_price: unitPrice,
-          ...(customizedBox
-            ? buildCustomizedBoxSnapshot(box, customizedBox)
-            : {}),
+          ...boxSnapshotExtras,
         };
       }
 
@@ -1217,6 +1242,8 @@ const placeOrder = async (userId, data) => {
     ],
   });
 
+  await enrichOrdersWithProductBoxDetails(finalOrder);
+
   return {
     order: finalOrder,
     ...buildOrderResponsePayload(finalOrder),
@@ -1265,11 +1292,38 @@ const checkoutPay = async (userId, data = {}) => {
   return result;
 };
 
+const getOrderIncludes = (includeCustomer = false) => {
+  const includes = [
+    {
+      model: OrderItem,
+      as: 'items',
+    },
+    {
+      model: Invoice,
+      as: 'invoice',
+    },
+    {
+      model: Payment,
+      as: 'payments',
+    },
+  ];
+
+  if (includeCustomer) {
+    includes.push({
+      model: User,
+      as: 'customer',
+      attributes: ['id', 'first_name', 'last_name', 'email', 'phone'],
+    });
+  }
+
+  return includes;
+};
+
 // ==========================================
 // GET CUSTOMER ORDERS
 // ==========================================
 
-const getMyOrders = async (userId, page = 1, limit = 10) => {
+const getMyOrders = async (userId, page = 1, limit = 10, filters = {}) => {
   const pageNumber = Math.max(Number(page) || 1, 1);
 
   const pageSize = Math.min(
@@ -1277,29 +1331,89 @@ const getMyOrders = async (userId, page = 1, limit = 10) => {
     100
   );
 
+  const where = {
+    user_id: userId,
+  };
+
+  if (filters.status) {
+    where.status = filters.status;
+  }
+
+  if (filters.payment_status) {
+    where.payment_status = filters.payment_status;
+  }
+
   const result = await Order.findAndCountAll({
-    where: {
-      user_id: userId,
-    },
-    include: [
-      {
-        model: OrderItem,
-        as: 'items',
-      },
-      {
-        model: Invoice,
-        as: 'invoice',
-      },
-      {
-        model: Payment,
-        as: 'payments',
-      },
-    ],
+    where,
+    include: getOrderIncludes(),
     limit: pageSize,
     offset: (pageNumber - 1) * pageSize,
     distinct: true,
     order: [['created_at', 'DESC']],
   });
+
+  await enrichOrdersWithProductBoxDetails(result.rows);
+
+  return {
+    total: result.count,
+    page: pageNumber,
+    limit: pageSize,
+    totalPages: Math.ceil(result.count / pageSize),
+    orders: result.rows.map((order) => ({
+      ...order.toJSON(),
+      ...buildOrderResponsePayload(order),
+    })),
+  };
+};
+
+// ==========================================
+// GET ORDERS LIST (CUSTOMER OR ADMIN)
+// ==========================================
+
+const getAllOrders = async (query = {}, currentUser = null) => {
+  const {
+    page = 1,
+    limit = 10,
+    status,
+    payment_status,
+    user_id,
+    search,
+  } = query;
+
+  const pageNumber = Math.max(Number(page) || 1, 1);
+  const pageSize = Math.min(Math.max(Number(limit) || 10, 1), 100);
+
+  const where = {};
+  const isCustomer = !currentUser || currentUser.account_type === 'CUSTOMER';
+
+  if (isCustomer) {
+    where.user_id = currentUser?.id;
+  } else if (user_id) {
+    where.user_id = user_id;
+  }
+
+  if (status) {
+    where.status = status;
+  }
+
+  if (payment_status) {
+    where.payment_status = payment_status;
+  }
+
+  if (search && search.trim()) {
+    where.order_number = { [Op.iLike]: `%${search.trim()}%` };
+  }
+
+  const result = await Order.findAndCountAll({
+    where,
+    include: getOrderIncludes(!isCustomer),
+    limit: pageSize,
+    offset: (pageNumber - 1) * pageSize,
+    distinct: true,
+    order: [['created_at', 'DESC']],
+  });
+
+  await enrichOrdersWithProductBoxDetails(result.rows);
 
   return {
     total: result.count,
@@ -1317,35 +1431,72 @@ const getMyOrders = async (userId, page = 1, limit = 10) => {
 // GET ORDER BY ID
 // ==========================================
 
-const getOrderById = async (userId, orderId) => {
+const getOrderById = async (userOrId, orderId) => {
+  const isUserObject = userOrId && typeof userOrId === 'object';
+  const currentUser = isUserObject ? userOrId : null;
+  const userId = isUserObject ? userOrId.id : userOrId;
+  const isCustomer = !currentUser || currentUser.account_type === 'CUSTOMER';
+
+  const where = { id: orderId };
+  if (isCustomer) {
+    where.user_id = userId;
+  }
+
   const order = await Order.findOne({
-    where: {
-      id: orderId,
-      user_id: userId,
-    },
-    include: [
-      {
-        model: OrderItem,
-        as: 'items',
-      },
-      {
-        model: Invoice,
-        as: 'invoice',
-      },
-      {
-        model: Payment,
-        as: 'payments',
-      },
-    ],
+    where,
+    include: getOrderIncludes(!isCustomer),
   });
 
   if (!order) {
     throw createHttpError('Order not found', 404);
   }
 
+  await enrichOrdersWithProductBoxDetails(order);
+
   return {
     ...order.toJSON(),
     ...buildOrderResponsePayload(order),
+  };
+};
+
+// ==========================================
+// UPDATE ORDER STATUS (ADMIN)
+// ==========================================
+
+/**
+ * Update an order's fulfillment status and keep cancelled_at in sync.
+ */
+const updateOrderStatus = async (orderId, status) => {
+  await sequelize.transaction(async (transaction) => {
+    const order = await Order.findByPk(orderId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!order) {
+      throw createHttpError('Order not found', 404);
+    }
+
+    order.status = status;
+
+    if (status === 'CANCELLED') {
+      order.cancelled_at = order.cancelled_at || new Date();
+    } else if (order.cancelled_at) {
+      order.cancelled_at = null;
+    }
+
+    await order.save({ transaction });
+  });
+
+  const updatedOrder = await Order.findByPk(orderId, {
+    include: getOrderIncludes(true),
+  });
+
+  await enrichOrdersWithProductBoxDetails(updatedOrder);
+
+  return {
+    ...updatedOrder.toJSON(),
+    ...buildOrderResponsePayload(updatedOrder),
   };
 };
 
@@ -1397,6 +1548,8 @@ module.exports = {
   proceedToCheckout,
   placeOrder,
   getMyOrders,
+  getAllOrders,
   getOrderById,
+  updateOrderStatus,
   cancelOrder,
 };

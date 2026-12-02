@@ -25,6 +25,7 @@ module.exports = (sequelize, DataTypes) => {
           'SHIPPED',
           'OUT_FOR_DELIVERY',
           'DELIVERED',
+          'NOT_DELIVERED',
           'CANCELLED',
           'RETURNED'
         ),

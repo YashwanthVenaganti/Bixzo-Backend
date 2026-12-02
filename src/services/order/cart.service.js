@@ -19,6 +19,10 @@ const {
   buildCustomizedBoxSnapshot,
   applyCustomizedBoxToCartItem,
 } = require('../product-box-customise.service');
+const {
+  buildStandardBoxSnapshot,
+  loadProductBoxItemsByBoxIds,
+} = require('./order-summary.helper');
 
 const reactivateCartIfNeeded = async (cart, transaction) => {
   if (cart.status !== 'ACTIVE') {
@@ -138,16 +142,28 @@ const buildProductBoxDetails = async (
     await resolvedCustomization.save(transaction ? { transaction } : {});
   }
 
+  let boxSnapshotExtras = {};
+  if (resolvedCustomization) {
+    boxSnapshotExtras = buildCustomizedBoxSnapshot(box, resolvedCustomization);
+  } else {
+    const boxItemsMap = await loadProductBoxItemsByBoxIds(
+      [box.id],
+      transaction
+    );
+    boxSnapshotExtras = buildStandardBoxSnapshot(
+      box,
+      boxItemsMap.get(box.id) || []
+    );
+  }
+
   const snapshot = {
     name: box.name,
     sku: box.sku || null,
     price,
     product_box_id: box.id,
-    image_url: box.image_url || null,
+    image_url: box.image_url || box.images?.[0]?.url || null,
     product_type: 'PRODUCT_BOX',
-    ...(resolvedCustomization
-      ? buildCustomizedBoxSnapshot(box, resolvedCustomization)
-      : {}),
+    ...boxSnapshotExtras,
   };
 
   return {

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 
 const { protect } = require('../middlewares/auth.middleware');
+const { authorizePermission } = require('../middlewares/permission.middleware');
 const { validate } = require('../middlewares/validate.middleware');
 
 const cartController = require('../controllers/order/cart.controller');
@@ -23,6 +24,7 @@ const {
   placeOrderSchema,
   idSchema,
   orderListSchema,
+  updateOrderStatusSchema,
   invoiceParamsSchema,
 } = require('../validators/order/order.validator');
 
@@ -111,10 +113,21 @@ router.post(
   orderController.proceedToCheckout
 );
 
+router.get(
+  '/',
+  validate(orderListSchema, 'query'),
+  orderController.getAllOrders
+);
+
 router.post(
   '/',
   validate(placeOrderSchema),
   orderController.placeOrder
+);
+
+router.get(
+  '/statuses',
+  orderController.getOrderStatuses
 );
 
 router.get(
@@ -133,6 +146,14 @@ router.get(
   '/:id',
   validate(idSchema, 'params'),
   orderController.getOrderById
+);
+
+router.patch(
+  '/:id/status',
+  authorizePermission('ORDER_STATUS_UPDATE'),
+  validate(idSchema, 'params'),
+  validate(updateOrderStatusSchema),
+  orderController.updateOrderStatus
 );
 
 router.patch(

@@ -12,7 +12,10 @@ const {
 
 const invoiceService = require('./invoice.service');
 const emailService = require('./order-email.service');
-const { buildOrderResponsePayload } = require('./order-summary.helper');
+const {
+  enrichOrdersWithProductBoxDetails,
+  buildOrderResponsePayload,
+} = require('./order-summary.helper');
 
 const ensureDummyPaymentsEnabled = () => {
   if (process.env.NODE_ENV === 'production') {
@@ -121,7 +124,7 @@ const simulatePayment = async (transactionId, userId, result) => {
     throw new Error('Invalid simulated payment result');
   }
 
-const paymentResult = await sequelize.transaction(async (transaction) => {
+  const paymentResult = await sequelize.transaction(async (transaction) => {
     const payment = await Payment.findOne({
       where: {
         transaction_id: transactionId,
@@ -198,7 +201,7 @@ const paymentResult = await sequelize.transaction(async (transaction) => {
     };
   });
 
-let invoice = null;
+  let invoice = null;
   let invoiceEmailSent = false;
   let invoiceError = null;
 
@@ -254,6 +257,8 @@ let invoice = null;
     ],
   });
 
+  await enrichOrdersWithProductBoxDetails(updatedOrder);
+
   return {
     payment: paymentResult.payment,
     order: updatedOrder,
@@ -304,7 +309,7 @@ const getAllPayments = async (query = {}, currentUser = null) => {
 
   const where = {};
 
-if (currentUser && currentUser.account_type === 'CUSTOMER') {
+  if (currentUser && currentUser.account_type === 'CUSTOMER') {
     where.user_id = currentUser.id;
   } else if (user_id) {
     where.user_id = user_id;
