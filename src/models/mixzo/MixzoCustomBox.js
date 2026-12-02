@@ -10,11 +10,15 @@ module.exports = (sequelize, DataTypes) => {
       },
       user_id: {
         type: DataTypes.UUID,
-        allowNull: false,
+        allowNull: true,
+      },
+      guest_token: {
+        type: DataTypes.UUID,
+        allowNull: true,
       },
       template_id: {
         type: DataTypes.UUID,
-        allowNull: false,
+        allowNull: true,
       },
       box_name: DataTypes.STRING(200),
       message: DataTypes.TEXT,

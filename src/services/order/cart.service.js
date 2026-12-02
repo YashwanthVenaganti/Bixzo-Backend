@@ -17,6 +17,7 @@ const {
   MixzoProductImage,
   MixzoCategory,
   MixzoSubcategory,
+  MixzoBoxTemplate,
   MixzoCustomBox,
   MixzoCustomBoxItem,
   Coupon,
@@ -605,14 +606,16 @@ const hydrateGuestItems = async (rawItems = []) => {
   const boxIds = [];
   const productIds = [];
   const mixzoProductIds = [];
+  const mixzoCustomBoxIds = [];
 
   for (const item of rawItems) {
     if (item.item_type === 'PRODUCT_BOX') boxIds.push(item.reference_id);
     else if (item.item_type === 'BIXZO_PRODUCT') productIds.push(item.reference_id);
     else if (item.item_type === 'MIXZO_PRODUCT') mixzoProductIds.push(item.reference_id);
+    else if (item.item_type === 'MIXZO_CUSTOM_BOX') mixzoCustomBoxIds.push(item.reference_id);
   }
 
-  const [boxes, boxItemsMap, products, mixzoProducts] = await Promise.all([
+  const [boxes, boxItemsMap, products, mixzoProducts, mixzoCustomBoxes] = await Promise.all([
     boxIds.length
       ? ProductBox.findAll({
           where: { id: { [Op.in]: [...new Set(boxIds)] } },
@@ -663,11 +666,31 @@ const hydrateGuestItems = async (rawItems = []) => {
           ],
         })
       : [],
+    mixzoCustomBoxIds.length
+      ? MixzoCustomBox.findAll({
+          where: { id: { [Op.in]: [...new Set(mixzoCustomBoxIds)] } },
+          include: [
+            { model: MixzoBoxTemplate, as: 'template' },
+            {
+              model: MixzoCustomBoxItem,
+              as: 'items',
+              include: [
+                {
+                  model: MixzoProduct,
+                  as: 'product',
+                  include: [{ model: MixzoProductImage, as: 'images' }],
+                },
+              ],
+            },
+          ],
+        })
+      : [],
   ]);
 
   const boxMap = new Map(boxes.map((b) => [b.id, b]));
   const productMap = new Map(products.map((p) => [p.id, p]));
   const mixzoMap = new Map(mixzoProducts.map((m) => [m.id, m]));
+  const mixzoCustomBoxMap = new Map(mixzoCustomBoxes.map((cb) => [cb.id, cb]));
 
   return rawItems.map((item) => {
     const json = typeof item.toJSON === 'function' ? item.toJSON() : { ...item };
@@ -715,6 +738,16 @@ const hydrateGuestItems = async (rawItems = []) => {
           ...mJson,
           price: Number(mJson.price),
           sale_price: Number(mJson.sale_price),
+        };
+      }
+    } else if (json.item_type === 'MIXZO_CUSTOM_BOX') {
+      const customBox = mixzoCustomBoxMap.get(json.reference_id);
+      if (customBox) {
+        const cbJson = customBox.toJSON();
+        enriched.mixzo_custom_box = {
+          ...cbJson,
+          subtotal: Number(cbJson.subtotal),
+          total: Number(cbJson.total),
         };
       }
     }
@@ -1035,6 +1068,17 @@ const mergeGuestCartToUser = async (userId, guestToken) => {
   }
 
   return sequelize.transaction(async (transaction) => {
+    await MixzoCustomBox.update(
+      { user_id: userId, guest_token: null },
+      {
+        where: {
+          guest_token: guestToken,
+          user_id: null,
+        },
+        transaction,
+      }
+    );
+
     const guestCart = await GuestCart.findOne({
       where: {
         guest_token: guestToken,
@@ -1067,6 +1111,19 @@ const mergeGuestCartToUser = async (userId, guestToken) => {
     const skippedItems = [];
 
     for (const guestItem of guestItems) {
+      if (guestItem.item_type === 'MIXZO_CUSTOM_BOX') {
+        await MixzoCustomBox.update(
+          { user_id: userId, guest_token: null },
+          {
+            where: {
+              id: guestItem.reference_id,
+              user_id: null,
+            },
+            transaction,
+          }
+        );
+      }
+
       let details;
       try {
         details = await getItemDetails(

@@ -5,7 +5,7 @@ const router = express.Router();
 
 const controller = require('../controllers/mixzo/mixzo.controller');
 
-const { protect } = require('../middlewares/auth.middleware');
+const { protect, optionalProtect } = require('../middlewares/auth.middleware');
 const { authorizePermission } = require('../middlewares/permission.middleware');
 const { validate } = require('../middlewares/validate.middleware');
 
@@ -272,27 +272,27 @@ router.put(
 
 router.post(
   '/custom-boxes',
-  protect,
+  optionalProtect,
   validate(customBoxSchema),
   controller.createCustomBox
 );
 
 router.get(
   '/custom-boxes/my-boxes',
-  protect,
+  optionalProtect,
   controller.getMyCustomBoxes
 );
 
 router.get(
   '/custom-boxes/:id',
-  protect,
+  optionalProtect,
   validate(idSchema, 'params'),
   controller.getCustomBoxById
 );
 
 router.delete(
   '/custom-boxes/:id',
-  protect,
+  optionalProtect,
   validate(idSchema, 'params'),
   controller.deleteCustomBox
 );

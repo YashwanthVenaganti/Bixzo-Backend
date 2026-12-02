@@ -149,10 +149,11 @@ const templateProductsSchema = Joi.object({
 });
 
 const customBoxSchema = Joi.object({
-  template_id: Joi.string().uuid().required(),
+  template_id: Joi.string().uuid().allow('', null).optional(),
   box_name: Joi.string().max(200).allow('', null).optional(),
   message: Joi.string().max(2000).allow('', null).optional(),
   quantity: Joi.number().integer().min(1).default(1),
+  guest_token: Joi.string().uuid().allow('', null).optional(),
   items: Joi.array()
     .items(
       Joi.object({

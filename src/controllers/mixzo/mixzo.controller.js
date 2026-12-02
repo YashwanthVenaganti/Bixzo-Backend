@@ -1,4 +1,9 @@
 const mixzoService = require('../../services/mixzo.service');
+const { randomUUID } = require('crypto');
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const isProduction = process.env.NODE_ENV === 'production';
+const guestCookieOptions = { httpOnly: true, secure: isProduction, sameSite: isProduction ? 'none' : 'lax', path: '/', maxAge: 30 * 24 * 60 * 60 * 1000 };
+const extractGuestToken = (req) => [req.body?.guest_token, req.query?.guest_token, req.headers['x-guest-token'], req.cookies?.guest_cart_token].find((v) => typeof v === 'string' && UUID_REGEX.test(v.trim()))?.trim() || null;
 
 const sendSuccess = (res, message, data, status = 200) =>
   res.status(status).json({
@@ -11,6 +16,10 @@ const handle = (fn, message, status = 200) =>
   async (req, res, next) => {
     try {
       const data = await fn(req);
+      if (!req.user && data?.guest_token) {
+        res.setHeader('X-Guest-Token', data.guest_token);
+        res.cookie('guest_cart_token', data.guest_token, guestCookieOptions);
+      }
       return sendSuccess(res, message, data, status);
     } catch (error) {
       next(error);
@@ -168,22 +177,22 @@ exports.setTemplateProducts = handle(
 );
 
 exports.createCustomBox = handle(
-  (req) => mixzoService.createCustomBox(req.user.id, req.body),
+  (req) => mixzoService.createCustomBox(req.user?.id || null, req.body, req.user ? null : (extractGuestToken(req) || randomUUID())),
   'Custom box created successfully',
   201
 );
 
 exports.getMyCustomBoxes = handle(
-  (req) => mixzoService.getMyCustomBoxes(req.user.id),
+  (req) => mixzoService.getMyCustomBoxes(req.user?.id || null, extractGuestToken(req)),
   'Your custom boxes fetched successfully'
 );
 
 exports.getCustomBoxById = handle(
-  (req) => mixzoService.getCustomBoxById(req.params.id, req.user.id),
+  (req) => mixzoService.getCustomBoxById(req.params.id, req.user?.id || null, extractGuestToken(req)),
   'Custom box fetched successfully'
 );
 
 exports.deleteCustomBox = handle(
-  (req) => mixzoService.deleteCustomBox(req.params.id, req.user.id),
+  (req) => mixzoService.deleteCustomBox(req.params.id, req.user?.id || null, extractGuestToken(req)),
   'Custom box deleted successfully'
 );

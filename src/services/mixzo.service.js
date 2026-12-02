@@ -940,19 +940,40 @@ const setTemplateProducts = async (templateId, products) => {
   }
 };
 
-const createCustomBox = async (userId, data) => {
-  const template = await MixzoBoxTemplate.findOne({
-    where: { id: data.template_id, is_active: true },
-    include: [
-      {
-        model: MixzoBoxTemplateProduct,
-        as: 'templateProducts',
-        include: [{ model: MixzoProduct, as: 'product' }],
-      },
-    ],
-  });
+const buildCustomBoxOwnerWhere = (userId, guestToken = null) => {
+  if (userId && guestToken) {
+    return { [Op.or]: [{ user_id: userId }, { guest_token: guestToken, user_id: null }] };
+  }
+  if (userId) return { user_id: userId };
+  if (guestToken) return { guest_token: guestToken, user_id: null };
+  return null;
+};
 
-  if (!template) throw new Error('Active box template not found');
+const createCustomBox = async (userId, data, guestToken = null) => {
+  if (!userId && !guestToken) {
+    throw new Error('User or guest token is required');
+  }
+
+  const templateId =
+    typeof data.template_id === 'string' && data.template_id.trim()
+      ? data.template_id.trim()
+      : null;
+
+  let template = null;
+  if (templateId) {
+    template = await MixzoBoxTemplate.findOne({
+      where: { id: templateId, is_active: true },
+      include: [
+        {
+          model: MixzoBoxTemplateProduct,
+          as: 'templateProducts',
+          include: [{ model: MixzoProduct, as: 'product' }],
+        },
+      ],
+    });
+
+    if (!template) throw new Error('Active box template not found');
+  }
 
   const selectedItems = data.items || [];
   const totalItems = selectedItems.reduce(
@@ -961,19 +982,17 @@ const createCustomBox = async (userId, data) => {
   );
 
   if (
-    totalItems < template.min_items ||
-    totalItems > template.max_items
+    template &&
+    (totalItems < template.min_items || totalItems > template.max_items)
   ) {
     throw new Error(
       `This box requires between ${template.min_items} and ${template.max_items} items`
     );
   }
 
+  const templateProducts = template?.templateProducts || [];
   const allowedProducts = new Map(
-    template.templateProducts.map((item) => [
-      item.product_id,
-      item,
-    ])
+    templateProducts.map((item) => [item.product_id, item])
   );
 
   const selectedProductIds = new Set(
@@ -983,7 +1002,7 @@ const createCustomBox = async (userId, data) => {
   let productsTotal = 0;
   const calculatedItems = [];
 
-  for (const rule of template.templateProducts) {
+  for (const rule of templateProducts) {
     if (rule.is_required && !selectedProductIds.has(rule.product_id)) {
       throw new Error(`Required product missing: ${rule.product.name}`);
     }
@@ -993,7 +1012,7 @@ const createCustomBox = async (userId, data) => {
     const quantity = Number(item.quantity);
     const rule = allowedProducts.get(item.product_id);
 
-    if (!rule && !template.allow_extra_products) {
+    if (template && !rule && !template.allow_extra_products) {
       throw new Error('This product is not allowed in the selected box');
     }
 
@@ -1036,7 +1055,7 @@ const createCustomBox = async (userId, data) => {
   }
 
   const basePrice =
-    template.pricing_mode === 'BASE_PLUS_PRODUCTS'
+    template && template.pricing_mode === 'BASE_PLUS_PRODUCTS'
       ? Number(template.base_price)
       : 0;
 
@@ -1054,9 +1073,10 @@ const createCustomBox = async (userId, data) => {
   try {
     const customBox = await MixzoCustomBox.create(
       {
-        user_id: userId,
-        template_id: template.id,
-        box_name: data.box_name || template.name,
+        user_id: userId || null,
+        guest_token: userId ? null : guestToken,
+        template_id: template ? template.id : null,
+        box_name: data.box_name || (template ? template.name : 'MIXZO Custom Box'),
         message: data.message || null,
         quantity: boxQuantity,
         subtotal,
@@ -1078,16 +1098,19 @@ const createCustomBox = async (userId, data) => {
 
     await transaction.commit();
 
-    return getCustomBoxById(customBox.id, userId);
+    return getCustomBoxById(customBox.id, userId, guestToken);
   } catch (error) {
     await transaction.rollback();
     throw error;
   }
 };
 
-const getCustomBoxById = async (id, userId) => {
+const getCustomBoxById = async (id, userId, guestToken = null) => {
+  const ownerWhere = buildCustomBoxOwnerWhere(userId, guestToken);
+  if (!ownerWhere) throw new Error('Custom box not found');
+
   const box = await MixzoCustomBox.findOne({
-    where: { id, user_id: userId },
+    where: { id, ...ownerWhere },
     include: [
       { model: MixzoBoxTemplate, as: 'template' },
       {
@@ -1108,9 +1131,12 @@ const getCustomBoxById = async (id, userId) => {
   return box;
 };
 
-const getMyCustomBoxes = async (userId) => {
+const getMyCustomBoxes = async (userId, guestToken = null) => {
+  const ownerWhere = buildCustomBoxOwnerWhere(userId, guestToken);
+  if (!ownerWhere) return [];
+
   return MixzoCustomBox.findAll({
-    where: { user_id: userId },
+    where: ownerWhere,
     include: [
       { model: MixzoBoxTemplate, as: 'template' },
       { model: MixzoCustomBoxItem, as: 'items' },
@@ -1119,9 +1145,12 @@ const getMyCustomBoxes = async (userId) => {
   });
 };
 
-const deleteCustomBox = async (id, userId) => {
+const deleteCustomBox = async (id, userId, guestToken = null) => {
+  const ownerWhere = buildCustomBoxOwnerWhere(userId, guestToken);
+  if (!ownerWhere) throw new Error('Custom box not found');
+
   const box = await MixzoCustomBox.findOne({
-    where: { id, user_id: userId },
+    where: { id, ...ownerWhere },
   });
 
   if (!box) throw new Error('Custom box not found');

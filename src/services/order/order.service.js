@@ -385,10 +385,12 @@ const proceedToCheckout = async (userId, data = {}) => {
         }
 
         const [template, customBoxItems] = await Promise.all([
-          MixzoBoxTemplate.findByPk(customBox.template_id, {
-            attributes: ['id', 'name', 'slug', 'base_price', 'pricing_mode'],
-            transaction,
-          }),
+          customBox.template_id
+            ? MixzoBoxTemplate.findByPk(customBox.template_id, {
+                attributes: ['id', 'name', 'slug', 'base_price', 'pricing_mode'],
+                transaction,
+              })
+            : Promise.resolve(null),
           MixzoCustomBoxItem.findAll({
             where: { custom_box_id: customBox.id },
             include: [
