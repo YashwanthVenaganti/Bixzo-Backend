@@ -1,5 +1,7 @@
 const authService = require('../../services/auth/auth.service');
 const verificationService = require('../../services/verification.service');
+const cartService = require('../../services/order/cart.service');
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -37,6 +39,14 @@ const login = async (req, res, next) => {
     };
 
     const result = await authService.login(req.body, deviceInfo);
+
+    const guestToken = [req.body?.guest_token, req.query?.guest_token, req.headers['x-guest-token'], req.cookies?.guest_cart_token].find((v) => typeof v === 'string' && UUID_REGEX.test(v.trim()))?.trim();
+    if (guestToken) {
+      await cartService.mergeGuestCartToUser(result.user.id, guestToken).catch(() => {});
+      if (req.cookies?.guest_cart_token) {
+        res.clearCookie('guest_cart_token', { httpOnly: true, secure: isProduction, sameSite: isProduction ? 'none' : 'lax', path: '/' });
+      }
+    }
 
     res.cookie(
       'refreshToken',

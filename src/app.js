@@ -29,23 +29,37 @@ if (process.env.TRUST_PROXY === "true") {
 
 app.disable("x-powered-by");
 
-app.use(helmet());
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
+
+const isProduction = process.env.NODE_ENV === "production";
 
 const allowedOrigins = (
   process.env.FRONTEND_URL ||
   "http://localhost:5173,http://localhost:3000"
 )
   .split(",")
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
+
+const isLocalDevOrigin = (origin) =>
+  !isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
 
 console.log("Allowed frontend origins:", allowedOrigins);
 
 app.use(
   cors({
     origin(origin, callback) {
+      const normalizedOrigin = origin ? origin.replace(/\/+$/, "") : origin;
 
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (
+        !normalizedOrigin ||
+        allowedOrigins.includes(normalizedOrigin) ||
+        isLocalDevOrigin(normalizedOrigin)
+      ) {
         return callback(null, true);
       }
 
@@ -65,9 +79,8 @@ app.use(
       "OPTIONS",
     ],
 
-    allowedHeaders: [
-      "Content-Type",
-      "Authorization",
+    exposedHeaders: [
+      "X-Guest-Token",
     ],
   })
 );

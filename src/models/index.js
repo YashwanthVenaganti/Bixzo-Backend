@@ -85,6 +85,8 @@ const MixzoCustomBoxItem = require('./mixzo/MixzoCustomBoxItem')(sequelize, Data
 
 const Cart = require('./orders/Cart')(sequelize, DataTypes);
 const CartItem = require('./orders/CartItem')(sequelize, DataTypes);
+const GuestCart = require('./orders/GuestCart')(sequelize, DataTypes);
+const GuestCartItem = require('./orders/GuestCartItem')(sequelize, DataTypes);
 const Order = require('./orders/Order')(sequelize, DataTypes);
 const OrderItem = require('./orders/OrderItem')(sequelize, DataTypes);
 const Invoice = require('./orders/Invoice')(sequelize, DataTypes);
@@ -176,6 +178,8 @@ ProductCategory,
 
     Cart,
     CartItem,
+    GuestCart,
+    GuestCartItem,
     Order,
     OrderItem,
     Invoice,
@@ -651,6 +655,17 @@ Cart.hasMany(CartItem, {
 CartItem.belongsTo(Cart, {
     foreignKey: 'cart_id',
     as: 'cart',
+});
+
+GuestCart.hasMany(GuestCartItem, {
+    foreignKey: 'guest_cart_id',
+    as: 'items',
+    onDelete: 'CASCADE',
+});
+
+GuestCartItem.belongsTo(GuestCart, {
+    foreignKey: 'guest_cart_id',
+    as: 'guestCart',
 });
 
 Order.hasMany(OrderItem, {

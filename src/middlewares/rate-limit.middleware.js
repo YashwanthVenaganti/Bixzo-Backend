@@ -18,11 +18,11 @@ const generalLimiter = rateLimit({
 });
 
 const authLimiter = rateLimit({
-  windowMs: Number(process.env.AUTH_RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000, // 15 minutes
+  windowMs: Number(process.env.AUTH_RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000, 
   limit: Number(process.env.AUTH_RATE_LIMIT_MAX) || (isProduction ? 50 : 500),
   standardHeaders: 'draft-8',
   legacyHeaders: false,
-  skipSuccessfulRequests: true, // Only count failed login/auth attempts
+  skipSuccessfulRequests: true, 
   skip: skipRateLimit,
   message: {
     success: false,

@@ -160,6 +160,8 @@ const invoiceParamsSchema = Joi.object({
 });
 
 const proceedToCheckoutSchema = Joi.object({
+  guest_token: Joi.string().uuid().allow('', null).optional(),
+
   cart_item_ids: Joi.array()
     .items(Joi.string().uuid())
     .optional(),

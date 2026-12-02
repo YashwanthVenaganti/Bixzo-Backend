@@ -18,6 +18,8 @@ const addCartItemSchema = Joi.object({
     .min(1)
     .max(50)
     .default(1),
+
+  guest_token: Joi.string().uuid().allow('', null).optional(),
 });
 
 const updateCartItemSchema = Joi.object({
@@ -26,6 +28,8 @@ const updateCartItemSchema = Joi.object({
     .min(1)
     .max(50)
     .required(),
+
+  guest_token: Joi.string().uuid().allow('', null).optional(),
 });
 
 const cartItemParamsSchema = Joi.object({

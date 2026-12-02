@@ -1,8 +1,38 @@
 const orderService = require('../../services/order/order.service');
+const cartService = require('../../services/order/cart.service');
 const { ORDER_STATUSES } = require('../../validators/order/order.validator');
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const isProduction = process.env.NODE_ENV === 'production';
+
+const mergeGuestCartIfPresent = async (req, res) => {
+  const candidates = [
+    req.body?.guest_token,
+    req.query?.guest_token,
+    req.headers['x-guest-token'],
+    req.cookies?.guest_cart_token,
+  ];
+  const guestToken = candidates.find(
+    (val) => typeof val === 'string' && UUID_REGEX.test(val.trim())
+  )?.trim();
+
+  if (guestToken) {
+    await cartService.mergeGuestCartToUser(req.user.id, guestToken);
+    if (req.cookies?.guest_cart_token) {
+      res.clearCookie('guest_cart_token', {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: isProduction ? 'none' : 'lax',
+        path: '/',
+      });
+    }
+  }
+};
 
 exports.saveCheckoutContact = async (req, res, next) => {
   try {
+    await mergeGuestCartIfPresent(req, res);
     const result = await orderService.saveCheckoutContact(
       req.user.id,
       req.body
@@ -20,6 +50,7 @@ exports.saveCheckoutContact = async (req, res, next) => {
 
 exports.saveCheckoutAddress = async (req, res, next) => {
   try {
+    await mergeGuestCartIfPresent(req, res);
     const result = await orderService.saveCheckoutAddress(
       req.user.id,
       req.body
@@ -37,6 +68,7 @@ exports.saveCheckoutAddress = async (req, res, next) => {
 
 exports.saveCheckoutSchedule = async (req, res, next) => {
   try {
+    await mergeGuestCartIfPresent(req, res);
     const result = await orderService.saveCheckoutSchedule(
       req.user.id,
       req.body
@@ -54,6 +86,7 @@ exports.saveCheckoutSchedule = async (req, res, next) => {
 
 exports.getCheckoutSummary = async (req, res, next) => {
   try {
+    await mergeGuestCartIfPresent(req, res);
     const result = await orderService.proceedToCheckout(
       req.user.id,
       req.query
@@ -71,6 +104,7 @@ exports.getCheckoutSummary = async (req, res, next) => {
 
 exports.checkoutPay = async (req, res, next) => {
   try {
+    await mergeGuestCartIfPresent(req, res);
     const result = await orderService.checkoutPay(
       req.user.id,
       req.body
@@ -91,6 +125,7 @@ exports.checkoutPay = async (req, res, next) => {
 
 exports.proceedToCheckout = async (req, res, next) => {
   try {
+    await mergeGuestCartIfPresent(req, res);
     const result = await orderService.proceedToCheckout(
       req.user.id,
       req.body
@@ -108,6 +143,7 @@ exports.proceedToCheckout = async (req, res, next) => {
 
 exports.placeOrder = async (req, res, next) => {
   try {
+    await mergeGuestCartIfPresent(req, res);
     const result = await orderService.placeOrder(
       req.user.id,
       req.body

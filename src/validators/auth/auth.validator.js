@@ -53,6 +53,8 @@ const loginSchema = Joi.object({
     device_type: Joi.string()
         .valid('DESKTOP', 'MOBILE', 'TABLET', 'OTHER')
         .optional(),
+
+    guest_token: Joi.string().uuid().allow('', null).optional(),
 });
 
 module.exports = {

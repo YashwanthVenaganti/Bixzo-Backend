@@ -64,7 +64,7 @@ const deleteProductBox = handle((req) =>
 const getCustomizedProductBox = handle((req) =>
     productBoxCustomiseService.getCustomizedProductBox(
         req.params.id,
-        req.user.id
+        req.user?.id || null
     )
 );
 

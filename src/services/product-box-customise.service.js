@@ -120,6 +120,21 @@ const findPublishedProductBox = async (productBoxId, transaction) => {
     },
     include: [
       {
+        model: ProductBoxCategory,
+        as: 'category',
+        attributes: ['id', 'name', 'slug'],
+      },
+      {
+        model: ProductBoxCategory,
+        as: 'subcategory_details',
+        attributes: ['id', 'parent_id', 'name', 'slug'],
+      },
+      {
+        model: ProductBoxCategory,
+        as: 'sub_subcategory',
+        attributes: ['id', 'parent_id', 'name', 'slug'],
+      },
+      {
         model: ProductBoxItem,
         as: 'items',
         separate: true,
@@ -131,6 +146,19 @@ const findPublishedProductBox = async (productBoxId, transaction) => {
           {
             model: Product,
             as: 'product',
+            include: [
+              {
+                model: ProductImage,
+                as: 'images',
+                required: false,
+                separate: true,
+                order: [
+                  ['is_primary', 'DESC'],
+                  ['display_order', 'ASC'],
+                  ['created_at', 'ASC'],
+                ],
+              },
+            ],
           },
         ],
       },
@@ -436,7 +464,40 @@ const recalculateCustomizedBoxPricing = async (
   await customizedBox.save({ transaction });
 };
 
-const getCustomizedProductBox = async (productBoxId, userId) => {
+const getCustomizedProductBox = async (productBoxId, userId = null) => {
+  if (!userId) {
+    const box = await findPublishedProductBox(productBoxId);
+    const basePrice = Number(Number(box.price || 0).toFixed(2));
+    const boxJson = box.toJSON();
+
+    return {
+      id: null,
+      user_id: null,
+      product_box_id: box.id,
+      base_price: basePrice,
+      removed_amount: 0,
+      extra_amount: 0,
+      total_price: basePrice,
+      price: basePrice,
+      status: 'PREVIEW',
+      is_customized: false,
+      is_guest: true,
+      productBox: boxJson,
+      items: (boxJson.items || []).map((item) => {
+        const unitPrice = item.product ? getEffectiveProductPrice(item.product) : 0;
+        const quantity = Number(item.quantity || 1);
+        return {
+          ...item,
+          quantity,
+          original_quantity: quantity,
+          unit_price: unitPrice,
+          line_total: Number((unitPrice * quantity).toFixed(2)),
+          is_extra: false,
+        };
+      }),
+    };
+  }
+
   return sequelize.transaction(async (transaction) => {
     const { customizedBox } = await getOrCreateActiveCustomization(
       userId,

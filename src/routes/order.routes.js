@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 
-const { protect } = require('../middlewares/auth.middleware');
+const { protect, optionalProtect } = require('../middlewares/auth.middleware');
 const { authorizePermission } = require('../middlewares/permission.middleware');
 const { validate } = require('../middlewares/validate.middleware');
 
@@ -36,21 +36,22 @@ const {
   applyCouponSchema,
 } = require('../validators/order/coupon.validator');
 
-router.use(protect);
-
 router.get(
   '/cart',
+  optionalProtect,
   cartController.getCart
 );
 
 router.post(
   '/cart/items',
+  optionalProtect,
   validate(addCartItemSchema),
   cartController.addToCart
 );
 
 router.put(
   '/cart/items/:itemId',
+  optionalProtect,
   validate(cartItemParamsSchema, 'params'),
   validate(updateCartItemSchema),
   cartController.updateCartItem
@@ -58,14 +59,18 @@ router.put(
 
 router.delete(
   '/cart/items/:itemId',
+  optionalProtect,
   validate(cartItemParamsSchema, 'params'),
   cartController.removeCartItem
 );
 
 router.delete(
   '/cart',
+  optionalProtect,
   cartController.clearCart
 );
+
+router.use(protect);
 
 router.post(
   '/cart/apply-coupon',

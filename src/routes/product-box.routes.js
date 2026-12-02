@@ -8,6 +8,7 @@ const productBoxController = require(
 
 const {
     protect,
+    optionalProtect,
 } = require('../middlewares/auth.middleware');
 
 const {
@@ -47,10 +48,9 @@ router.get(
     productBoxController.getPublicProductBoxById
 );
 
-router.use(protect);
-
 router.get(
     '/admin',
+    protect,
     authorizePermission('admin.product_boxes.view'),
     validate(listProductBoxesSchema, 'query'),
     productBoxController.getAllProductBoxes
@@ -58,10 +58,26 @@ router.get(
 
 router.get(
     '/admin/:id',
+    protect,
     authorizePermission('admin.product_boxes.view'),
     validate(productBoxIdSchema, 'params'),
     productBoxController.getProductBoxById
 );
+
+router.get(
+    '/:id/customise',
+    optionalProtect,
+    validate(productBoxIdSchema, 'params'),
+    productBoxController.getCustomizedProductBox
+);
+
+router.get(
+    '/:id',
+    validate(productBoxIdSchema, 'params'),
+    productBoxController.getPublicProductBoxById
+);
+
+router.use(protect);
 
 router.post(
     '/',
@@ -91,12 +107,6 @@ router.delete(
     authorizePermission('admin.product_boxes.delete'),
     validate(productBoxIdSchema, 'params'),
     productBoxController.deleteProductBox
-);
-
-router.get(
-    '/:id/customise',
-    validate(productBoxIdSchema, 'params'),
-    productBoxController.getCustomizedProductBox
 );
 
 router.post(

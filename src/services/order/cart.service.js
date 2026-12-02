@@ -1,13 +1,22 @@
+const { randomUUID } = require('crypto');
 const { Op } = require('sequelize');
 
 const {
   sequelize,
   Cart,
   CartItem,
+  GuestCart,
+  GuestCartItem,
   Product,
+  ProductImage,
+  ProductCategory,
   ProductBox,
+  ProductBoxCategory,
   CustomizedProductBox,
   MixzoProduct,
+  MixzoProductImage,
+  MixzoCategory,
+  MixzoSubcategory,
   MixzoCustomBox,
   MixzoCustomBoxItem,
   Coupon,
@@ -516,7 +525,641 @@ const syncCartProductBoxItems = async (cart, userId) => {
   }
 };
 
-const getCart = async (userId) => {
+const GUEST_CART_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+const getGuestExpiryDate = () => new Date(Date.now() + GUEST_CART_TTL_MS);
+
+const getOrCreateGuestCart = async (guestToken, transaction) => {
+  let cart = await GuestCart.findOne({
+    where: {
+      guest_token: guestToken,
+      status: 'ACTIVE',
+    },
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+
+  if (cart) {
+    cart.expires_at = getGuestExpiryDate();
+    await cart.save({ transaction });
+    return cart;
+  }
+
+  cart = await GuestCart.findOne({
+    where: { guest_token: guestToken },
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+
+  if (cart) {
+    await GuestCartItem.destroy({
+      where: { guest_cart_id: cart.id },
+      transaction,
+    });
+    cart.status = 'ACTIVE';
+    cart.converted_user_id = null;
+    cart.expires_at = getGuestExpiryDate();
+    await cart.save({ transaction });
+    return cart;
+  }
+
+  try {
+    return await sequelize.transaction({ transaction }, async (savepoint) =>
+      GuestCart.create(
+        {
+          guest_token: guestToken,
+          status: 'ACTIVE',
+          expires_at: getGuestExpiryDate(),
+        },
+        { transaction: savepoint }
+      )
+    );
+  } catch (error) {
+    if (error.name !== 'SequelizeUniqueConstraintError') {
+      throw error;
+    }
+
+    const existing = await GuestCart.findOne({
+      where: { guest_token: guestToken },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!existing) throw error;
+
+    await GuestCartItem.destroy({
+      where: { guest_cart_id: existing.id },
+      transaction,
+    });
+    existing.status = 'ACTIVE';
+    existing.converted_user_id = null;
+    existing.expires_at = getGuestExpiryDate();
+    await existing.save({ transaction });
+    return existing;
+  }
+};
+
+const hydrateGuestItems = async (rawItems = []) => {
+  if (!rawItems.length) return [];
+
+  const boxIds = [];
+  const productIds = [];
+  const mixzoProductIds = [];
+
+  for (const item of rawItems) {
+    if (item.item_type === 'PRODUCT_BOX') boxIds.push(item.reference_id);
+    else if (item.item_type === 'BIXZO_PRODUCT') productIds.push(item.reference_id);
+    else if (item.item_type === 'MIXZO_PRODUCT') mixzoProductIds.push(item.reference_id);
+  }
+
+  const [boxes, boxItemsMap, products, mixzoProducts] = await Promise.all([
+    boxIds.length
+      ? ProductBox.findAll({
+          where: { id: { [Op.in]: [...new Set(boxIds)] } },
+          include: [
+            { model: ProductBoxCategory, as: 'category', attributes: ['id', 'name', 'slug'] },
+            { model: ProductBoxCategory, as: 'subcategory_details', attributes: ['id', 'name', 'slug'] },
+            { model: ProductBoxCategory, as: 'sub_subcategory', attributes: ['id', 'name', 'slug'] },
+          ],
+        })
+      : [],
+    boxIds.length ? loadProductBoxItemsByBoxIds(boxIds) : new Map(),
+    productIds.length
+      ? Product.findAll({
+          where: { id: { [Op.in]: [...new Set(productIds)] } },
+          include: [
+            { model: ProductCategory, as: 'category', attributes: ['id', 'name', 'slug'] },
+            {
+              model: ProductImage,
+              as: 'images',
+              required: false,
+              separate: true,
+              order: [
+                ['is_primary', 'DESC'],
+                ['display_order', 'ASC'],
+                ['created_at', 'ASC'],
+              ],
+            },
+          ],
+        })
+      : [],
+    mixzoProductIds.length
+      ? MixzoProduct.findAll({
+          where: { id: { [Op.in]: [...new Set(mixzoProductIds)] } },
+          include: [
+            { model: MixzoCategory, as: 'category', attributes: ['id', 'name', 'slug'] },
+            { model: MixzoSubcategory, as: 'subcategory', attributes: ['id', 'name', 'slug'] },
+            {
+              model: MixzoProductImage,
+              as: 'images',
+              required: false,
+              separate: true,
+              order: [
+                ['is_primary', 'DESC'],
+                ['sort_order', 'ASC'],
+                ['created_at', 'ASC'],
+              ],
+            },
+          ],
+        })
+      : [],
+  ]);
+
+  const boxMap = new Map(boxes.map((b) => [b.id, b]));
+  const productMap = new Map(products.map((p) => [p.id, p]));
+  const mixzoMap = new Map(mixzoProducts.map((m) => [m.id, m]));
+
+  return rawItems.map((item) => {
+    const json = typeof item.toJSON === 'function' ? item.toJSON() : { ...item };
+    const quantity = Number(json.quantity);
+    const unitPrice = Number(json.unit_price);
+    const lineTotal = Number(json.line_total);
+
+    const enriched = {
+      ...json,
+      quantity,
+      unit_price: unitPrice,
+      line_total: lineTotal,
+      discount_amount: 0,
+      discounted_unit_price: unitPrice,
+      discounted_line_total: lineTotal,
+    };
+
+    if (json.item_type === 'PRODUCT_BOX') {
+      const box = boxMap.get(json.reference_id);
+      if (box) {
+        const boxJson = box.toJSON();
+        enriched.product_box = {
+          ...boxJson,
+          price: Number(boxJson.price),
+          compare_at_price:
+            boxJson.compare_at_price != null ? Number(boxJson.compare_at_price) : null,
+          ...buildStandardBoxSnapshot(box, boxItemsMap.get(box.id) || []),
+        };
+      }
+    } else if (json.item_type === 'BIXZO_PRODUCT') {
+      const product = productMap.get(json.reference_id);
+      if (product) {
+        const pJson = product.toJSON();
+        enriched.product = {
+          ...pJson,
+          base_price: Number(pJson.base_price),
+          sale_price: pJson.sale_price != null ? Number(pJson.sale_price) : null,
+        };
+      }
+    } else if (json.item_type === 'MIXZO_PRODUCT') {
+      const mixzo = mixzoMap.get(json.reference_id);
+      if (mixzo) {
+        const mJson = mixzo.toJSON();
+        enriched.mixzo_product = {
+          ...mJson,
+          price: Number(mJson.price),
+          sale_price: Number(mJson.sale_price),
+        };
+      }
+    }
+
+    return enriched;
+  });
+};
+
+const getGuestCart = async (guestToken) => {
+  if (!guestToken) {
+    return {
+      is_guest: true,
+      requires_login_for_checkout: true,
+      guest_token: null,
+      items: [],
+      subtotal: 0,
+      discount_amount: 0,
+      total_after_discount: 0,
+      coupon: null,
+      total_items: 0,
+    };
+  }
+
+  const cart = await GuestCart.findOne({
+    where: {
+      guest_token: guestToken,
+      status: 'ACTIVE',
+      [Op.or]: [
+        { expires_at: null },
+        { expires_at: { [Op.gt]: new Date() } },
+      ],
+    },
+    include: [
+      {
+        model: GuestCartItem,
+        as: 'items',
+      },
+    ],
+    order: [[{ model: GuestCartItem, as: 'items' }, 'created_at', 'ASC']],
+  });
+
+  if (!cart) {
+    return {
+      is_guest: true,
+      requires_login_for_checkout: true,
+      guest_token: guestToken,
+      items: [],
+      subtotal: 0,
+      discount_amount: 0,
+      total_after_discount: 0,
+      coupon: null,
+      total_items: 0,
+    };
+  }
+
+  const items = await hydrateGuestItems(cart.items || []);
+  const subtotal = Number(
+    items.reduce((sum, item) => sum + item.line_total, 0).toFixed(2)
+  );
+  const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
+
+  return {
+    ...cart.toJSON(),
+    is_guest: true,
+    requires_login_for_checkout: true,
+    items,
+    subtotal,
+    discount_amount: 0,
+    total_after_discount: subtotal,
+    coupon: null,
+    total_items: totalItems,
+  };
+};
+
+const addToGuestCart = async (guestToken, data) => {
+  const { item_type, reference_id } = data;
+  const quantity = Number(data.quantity || 1);
+
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    throw new Error('Quantity must be a positive integer');
+  }
+
+  const token = guestToken || randomUUID();
+
+  const savedItem = await sequelize.transaction(async (transaction) => {
+    const cart = await getOrCreateGuestCart(token, transaction);
+    const details = await getItemDetails(
+      item_type,
+      reference_id,
+      transaction,
+      null,
+      { markAddedToCart: false }
+    );
+
+    const effectiveItemType = details.resolvedItemType || item_type;
+    const effectiveReferenceId = details.resolvedReferenceId || reference_id;
+
+    const existing = await GuestCartItem.findOne({
+      where: {
+        guest_cart_id: cart.id,
+        item_type: effectiveItemType,
+        reference_id: effectiveReferenceId,
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    const newQuantity = quantity + (existing?.quantity || 0);
+
+    if (
+      details.stock !== null &&
+      details.stock !== undefined &&
+      newQuantity > Number(details.stock)
+    ) {
+      throw new Error(`Insufficient stock for ${details.name}`);
+    }
+
+    const lineTotal = Number((details.price * newQuantity).toFixed(2));
+
+    if (existing) {
+      existing.quantity = newQuantity;
+      existing.unit_price = details.price;
+      existing.line_total = lineTotal;
+      existing.item_snapshot = details.snapshot;
+      await existing.save({ transaction });
+      return existing;
+    }
+
+    return GuestCartItem.create(
+      {
+        guest_cart_id: cart.id,
+        item_type: effectiveItemType,
+        reference_id: effectiveReferenceId,
+        quantity,
+        unit_price: details.price,
+        line_total: Number((details.price * quantity).toFixed(2)),
+        item_snapshot: details.snapshot,
+      },
+      { transaction }
+    );
+  });
+
+  const cart = await getGuestCart(token);
+
+  return {
+    ...savedItem.toJSON(),
+    guest_token: token,
+    is_guest: true,
+    requires_login_for_checkout: true,
+    cart,
+  };
+};
+
+const updateGuestCartItem = async (guestToken, itemId, quantity) => {
+  if (!guestToken) {
+    const error = new Error('Guest cart token is required');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const parsedQuantity = Number(quantity);
+  if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
+    throw new Error('Quantity must be a positive integer');
+  }
+
+  const updatedItem = await sequelize.transaction(async (transaction) => {
+    const cart = await GuestCart.findOne({
+      where: {
+        guest_token: guestToken,
+        status: 'ACTIVE',
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!cart) {
+      const error = new Error('Cart not found');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const item = await GuestCartItem.findOne({
+      where: {
+        id: itemId,
+        guest_cart_id: cart.id,
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!item) {
+      const error = new Error('Cart item not found');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const details = await getItemDetails(
+      item.item_type,
+      item.reference_id,
+      transaction,
+      null
+    );
+
+    if (
+      details.stock !== null &&
+      details.stock !== undefined &&
+      parsedQuantity > Number(details.stock)
+    ) {
+      throw new Error(`Insufficient stock for ${details.name}`);
+    }
+
+    item.quantity = parsedQuantity;
+    item.unit_price = details.price;
+    item.line_total = Number((details.price * parsedQuantity).toFixed(2));
+    item.item_snapshot = details.snapshot;
+    await item.save({ transaction });
+
+    return item;
+  });
+
+  const cart = await getGuestCart(guestToken);
+
+  return {
+    ...updatedItem.toJSON(),
+    guest_token: guestToken,
+    is_guest: true,
+    cart,
+  };
+};
+
+const removeGuestCartItem = async (guestToken, itemId) => {
+  if (!guestToken) {
+    const error = new Error('Guest cart token is required');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  await sequelize.transaction(async (transaction) => {
+    const cart = await GuestCart.findOne({
+      where: {
+        guest_token: guestToken,
+        status: 'ACTIVE',
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!cart) {
+      const error = new Error('Cart not found');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const item = await GuestCartItem.findOne({
+      where: {
+        id: itemId,
+        guest_cart_id: cart.id,
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!item) {
+      const error = new Error('Cart item not found');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    await item.destroy({ transaction });
+  });
+
+  return {
+    guest_token: guestToken,
+    is_guest: true,
+    message: 'Cart item removed successfully',
+    cart: await getGuestCart(guestToken),
+  };
+};
+
+const clearGuestCart = async (guestToken) => {
+  if (!guestToken) {
+    return {
+      guest_token: null,
+      is_guest: true,
+      message: 'Cart is already empty',
+    };
+  }
+
+  const cart = await GuestCart.findOne({
+    where: {
+      guest_token: guestToken,
+      status: 'ACTIVE',
+    },
+  });
+
+  if (!cart) {
+    return {
+      guest_token: guestToken,
+      is_guest: true,
+      message: 'Cart is already empty',
+    };
+  }
+
+  await GuestCartItem.destroy({
+    where: { guest_cart_id: cart.id },
+  });
+
+  return {
+    guest_token: guestToken,
+    is_guest: true,
+    message: 'Cart cleared successfully',
+  };
+};
+
+const mergeGuestCartToUser = async (userId, guestToken) => {
+  if (!userId || !guestToken) {
+    return { merged: false, merged_items_count: 0, skipped_items: [] };
+  }
+
+  return sequelize.transaction(async (transaction) => {
+    const guestCart = await GuestCart.findOne({
+      where: {
+        guest_token: guestToken,
+        status: 'ACTIVE',
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!guestCart) {
+      return { merged: false, merged_items_count: 0, skipped_items: [] };
+    }
+
+    const guestItems = await GuestCartItem.findAll({
+      where: { guest_cart_id: guestCart.id },
+      order: [['created_at', 'ASC']],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!guestItems.length) {
+      guestCart.status = 'CONVERTED';
+      guestCart.converted_user_id = userId;
+      await guestCart.save({ transaction });
+      return { merged: false, merged_items_count: 0, skipped_items: [] };
+    }
+
+    const userCart = await getOrCreateCart(userId, transaction);
+    let mergedItemsCount = 0;
+    const skippedItems = [];
+
+    for (const guestItem of guestItems) {
+      let details;
+      try {
+        details = await getItemDetails(
+          guestItem.item_type,
+          guestItem.reference_id,
+          transaction,
+          userId,
+          { markAddedToCart: true }
+        );
+      } catch (err) {
+        skippedItems.push({
+          item_type: guestItem.item_type,
+          reference_id: guestItem.reference_id,
+          reason: err.message,
+        });
+        continue;
+      }
+
+      const effectiveItemType = details.resolvedItemType || guestItem.item_type;
+      const effectiveReferenceId = details.resolvedReferenceId || guestItem.reference_id;
+
+      const existingUserItem = await CartItem.findOne({
+        where: {
+          cart_id: userCart.id,
+          item_type: effectiveItemType,
+          reference_id: effectiveReferenceId,
+        },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      let targetQty = Number(guestItem.quantity) + (existingUserItem?.quantity || 0);
+
+      if (details.stock !== null && details.stock !== undefined) {
+        const availableStock = Number(details.stock);
+        if (availableStock <= 0) {
+          skippedItems.push({
+            item_type: effectiveItemType,
+            reference_id: effectiveReferenceId,
+            reason: `Out of stock for ${details.name}`,
+          });
+          continue;
+        }
+        targetQty = Math.min(targetQty, availableStock);
+      }
+
+      targetQty = Math.min(targetQty, 50);
+      const lineTotal = Number((details.price * targetQty).toFixed(2));
+
+      if (existingUserItem) {
+        existingUserItem.quantity = targetQty;
+        existingUserItem.unit_price = details.price;
+        existingUserItem.line_total = lineTotal;
+        existingUserItem.item_snapshot = details.snapshot;
+        await existingUserItem.save({ transaction });
+      } else {
+        await CartItem.create(
+          {
+            cart_id: userCart.id,
+            item_type: effectiveItemType,
+            reference_id: effectiveReferenceId,
+            quantity: targetQty,
+            unit_price: details.price,
+            line_total: lineTotal,
+            item_snapshot: details.snapshot,
+          },
+          { transaction }
+        );
+      }
+
+      mergedItemsCount += 1;
+    }
+
+    guestCart.status = 'CONVERTED';
+    guestCart.converted_user_id = userId;
+    await guestCart.save({ transaction });
+
+    return {
+      merged: mergedItemsCount > 0,
+      merged_items_count: mergedItemsCount,
+      skipped_items: skippedItems,
+    };
+  });
+};
+
+const getCart = async (userId, guestToken = null) => {
+  if (!userId) {
+    return getGuestCart(guestToken);
+  }
+
+  if (guestToken) {
+    await mergeGuestCartToUser(userId, guestToken);
+  }
   const cart = await Cart.findOne({
     where: {
       user_id: userId,
@@ -551,7 +1194,15 @@ const getCart = async (userId) => {
   };
 };
 
-const addToCart = async (userId, data) => {
+const addToCart = async (userId, data, guestToken = null) => {
+  if (!userId) {
+    return addToGuestCart(guestToken, data);
+  }
+
+  if (guestToken) {
+    await mergeGuestCartToUser(userId, guestToken);
+  }
+
   const { item_type, reference_id } = data;
   const quantity = Number(data.quantity || 1);
 
@@ -625,7 +1276,11 @@ const addToCart = async (userId, data) => {
   });
 };
 
-const updateCartItem = async (userId, itemId, quantity) => {
+const updateCartItem = async (userId, itemId, quantity, guestToken = null) => {
+  if (!userId) {
+    return updateGuestCartItem(guestToken, itemId, quantity);
+  }
+
   const parsedQuantity = Number(quantity);
 
   if (
@@ -690,7 +1345,11 @@ const updateCartItem = async (userId, itemId, quantity) => {
   });
 };
 
-const removeCartItem = async (userId, itemId) => {
+const removeCartItem = async (userId, itemId, guestToken = null) => {
+  if (!userId) {
+    return removeGuestCartItem(guestToken, itemId);
+  }
+
   return sequelize.transaction(async (transaction) => {
     const cart = await Cart.findOne({
       where: {
@@ -743,7 +1402,11 @@ const removeCartItem = async (userId, itemId) => {
   });
 };
 
-const clearCart = async (userId) => {
+const clearCart = async (userId, guestToken = null) => {
+  if (!userId) {
+    return clearGuestCart(guestToken);
+  }
+
   return sequelize.transaction(async (transaction) => {
     const cart = await Cart.findOne({
       where: {
@@ -817,4 +1480,5 @@ module.exports = {
   clearCart,
   applyCouponToCart,
   removeCouponFromCart,
+  mergeGuestCartToUser,
 };
