@@ -390,7 +390,6 @@ const createProduct = async (data, files = []) => {
         sku,
         short_description: data.short_description || null,
         description: data.description || null,
-        specifications: data.specifications || {},
         price,
         discount_type: discountType,
         discount_value: discountValue,
@@ -649,7 +648,6 @@ const updateProduct = async (id, data, files = []) => {
         'sku',
         'short_description',
         'description',
-        'specifications',
         'stock_quantity',
         'sort_order',
       ]) {

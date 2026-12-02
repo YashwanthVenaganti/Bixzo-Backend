@@ -52,7 +52,6 @@ const productSchema = Joi.object({
   sku: Joi.string().trim().max(100).allow('', null).optional(),
   short_description: Joi.string().max(500).allow('', null).optional(),
   description: Joi.string().allow('', null).optional(),
-  specifications: Joi.object().unknown(true).optional(),
   price: Joi.number().positive().required(),
   discount_type: Joi.string()
     .valid('PERCENTAGE', 'FIXED')
