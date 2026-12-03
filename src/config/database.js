@@ -1,13 +1,17 @@
 const { Sequelize } = require('sequelize');
 
+const { Sequelize } = require('sequelize');
+const pg = require('pg');
+
 const sequelize = new Sequelize(
   process.env.DB_NAME,
   process.env.DB_USER,
   process.env.DB_PASSWORD,
   {
     host: process.env.DB_HOST,
-    port: process.env.DB_PORT || 5432,
+    port: Number(process.env.DB_PORT) || 5432,
     dialect: 'postgres',
+    dialectModule: pg,
     pool: {
       max: Number(process.env.DB_POOL_MAX) || 20,
       min: Number(process.env.DB_POOL_MIN) || 2,
